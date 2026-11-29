@@ -1,0 +1,25 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Release binaries (upload to GitHub Releases instead of git)
+/dist/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+android/.idea/
+android/*.iml
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# IDE & OS
+.vscode/
+.DS_Store
+Thumbs.db
