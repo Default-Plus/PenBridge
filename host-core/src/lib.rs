@@ -5,3 +5,4 @@ pub mod pen;
 pub mod protocol;
 pub mod server;
 pub mod video;
+pub mod web;

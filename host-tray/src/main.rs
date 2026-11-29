@@ -6,9 +6,12 @@ use host_core::monitor::{enable_per_monitor_dpi_awareness, list_monitors};
 use host_core::protocol::{DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT};
 use host_core::server::{ServerConfig, run_input_server};
 use host_core::video::{VideoServerConfig, run_video_server};
+use host_core::web::{DEFAULT_WEB_PORT, spawn_web_bridge};
 use std::env;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -54,6 +57,7 @@ const CMD_GAMMA_FIRM: usize = 3003;
 const CMD_LAUNCH_TABLET: usize = 4001;
 const CMD_RECONNECT_USB: usize = 4002;
 const CMD_AUTOSTART: usize = 4003;
+const CMD_OPEN_IPAD_QR: usize = 4004;
 const CMD_QUIT: usize = 4999;
 
 struct AppState {
@@ -265,9 +269,9 @@ fn show_tray_menu(hwnd: HWND) {
         .unwrap_or(UsbStatus::Searching);
 
     let header = if connected {
-        "PenBridge v0.2  ·  Tablet Connected".to_string()
+        "PenBridge v0.3  ·  Tablet Connected".to_string()
     } else {
-        format!("PenBridge v0.2  ·  {}", usb_status.label())
+        format!("PenBridge v0.3  ·  {}", usb_status.label())
     };
     append_item(hmenu, 0, &header, MF_STRING | MF_GRAYED);
     append_sep(hmenu);
@@ -340,6 +344,7 @@ fn show_tray_menu(hwnd: HWND) {
 
     append_sep(hmenu);
 
+    append_item(hmenu, CMD_OPEN_IPAD_QR, "Connect iPad / Browser (QR)...", MF_STRING);
     append_item(hmenu, CMD_LAUNCH_TABLET, "Launch PenBridge on Galaxy Tab", MF_STRING);
     append_item(hmenu, CMD_RECONNECT_USB, "Reconnect USB (adb reverse)", MF_STRING);
     append_item(
@@ -406,6 +411,13 @@ fn handle_menu_command(hwnd: HWND, cmd: usize, monitors: &[host_core::monitor::M
             CMD_GAMMA_FIRM => {
                 st.pressure_gamma_bits
                     .store(1.35f32.to_bits(), Ordering::Release);
+            }
+            CMD_OPEN_IPAD_QR => {
+                let url = format!("http://127.0.0.1:{DEFAULT_WEB_PORT}/connect");
+                let _ = Command::new("cmd")
+                    .args(["/C", "start", "", &url])
+                    .creation_flags(0x0800_0000)
+                    .spawn();
             }
             CMD_LAUNCH_TABLET => {
                 st.force_adb.store(true, Ordering::Release);
@@ -527,6 +539,12 @@ fn main() {
     );
     spawn_discovery_responder(
         DEFAULT_DISCOVERY_PORT,
+        DEFAULT_INPUT_PORT,
+        DEFAULT_VIDEO_PORT,
+        Arc::clone(&running),
+    );
+    spawn_web_bridge(
+        DEFAULT_WEB_PORT,
         DEFAULT_INPUT_PORT,
         DEFAULT_VIDEO_PORT,
         Arc::clone(&running),

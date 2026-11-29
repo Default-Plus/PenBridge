@@ -4,6 +4,7 @@ use host_core::monitor::{enable_per_monitor_dpi_awareness, list_monitors};
 use host_core::protocol::{DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT};
 use host_core::server::{ServerConfig, run_input_server};
 use host_core::video::{VideoServerConfig, run_video_server};
+use host_core::web::{DEFAULT_WEB_PORT, spawn_web_bridge};
 use std::env;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
@@ -15,6 +16,7 @@ struct CliArgs {
     monitor_index: usize,
     input_port: u16,
     video_port: u16,
+    web_port: u16,
     fps: u32,
     bitrate_mbps: u32,
     pressure_gamma: f32,
@@ -22,6 +24,7 @@ struct CliArgs {
     verbose: bool,
     no_adb: bool,
     no_video: bool,
+    no_web: bool,
 }
 
 impl Default for CliArgs {
@@ -31,6 +34,7 @@ impl Default for CliArgs {
             monitor_index: 0,
             input_port: DEFAULT_INPUT_PORT,
             video_port: DEFAULT_VIDEO_PORT,
+            web_port: DEFAULT_WEB_PORT,
             fps: 120,
             bitrate_mbps: 40,
             pressure_gamma: 1.0,
@@ -38,24 +42,27 @@ impl Default for CliArgs {
             verbose: false,
             no_adb: false,
             no_video: false,
+            no_web: false,
         }
     }
 }
 
 fn print_usage() {
     println!(
-        "PenBridge Host CLI v0.2 (USB S Pen + Low-Latency 120Hz Display Stream)\n\n\
+        "PenBridge Host CLI v0.3 (USB/LAN/Web iPad & Galaxy Tab 120Hz Display + Stylus)\n\n\
          USAGE:\n  host-cli [OPTIONS]\n\n\
          OPTIONS:\n  \
            --list-monitors            List connected Windows displays and exit\n  \
            --monitor <INDEX>          Initial target monitor index (default: 0, primary)\n  \
            --port <PORT>              Input TCP port (default: {DEFAULT_INPUT_PORT})\n  \
            --video-port <PORT>        Video TCP port (default: {DEFAULT_VIDEO_PORT})\n  \
+           --web-port <PORT>          iPad/Browser HTTP+WebSocket port (default: {DEFAULT_WEB_PORT})\n  \
            --fps <FPS>                Target capture/encode FPS (default: 120)\n  \
            --bitrate <MBPS>           H.264 target bitrate in Mbps (default: 40)\n  \
            --pressure-gamma <FLOAT>   Pressure curve gamma 0.2..4.0 (default: 1.0)\n  \
            --dry-run                  Decode & print pen packets without injecting input\n  \
            --no-video                 Disable screen capture/streaming (pen-only mode)\n  \
+           --no-web                   Disable built-in iPad/Browser HTTP+WebSocket bridge\n  \
            --verbose                  Log every received pen packet\n  \
            --no-adb                   Disable automatic USB `adb reverse` watchdog\n  \
            -h, --help                 Show this help message"
@@ -77,6 +84,13 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
             "--verbose" => args.verbose = true,
             "--no-adb" => args.no_adb = true,
             "--no-video" => args.no_video = true,
+            "--no-web" => args.no_web = true,
+            "--web-port" => {
+                let val = iter.next().ok_or("--web-port requires a port number")?;
+                args.web_port = val
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid web port: {val}"))?;
+            }
             "--monitor" => {
                 let val = iter.next().ok_or("--monitor requires an integer index")?;
                 args.monitor_index = val
@@ -189,6 +203,14 @@ fn main() -> ExitCode {
         args.video_port,
         Arc::clone(&running),
     );
+    if !args.no_web {
+        spawn_web_bridge(
+            args.web_port,
+            args.input_port,
+            args.video_port,
+            Arc::clone(&running),
+        );
+    }
 
     let active_monitor = Arc::new(AtomicUsize::new(args.monitor_index));
     let target_fps = Arc::new(AtomicU32::new(args.fps));

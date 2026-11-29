@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PenBridge — Connect iPad / Browser</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root {
+      --bg: #090b0e;
+      --surface: #11151c;
+      --surface-2: #161b24;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --green: #22c55e;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 18% 0%, rgba(34, 211, 238, 0.09), transparent 45%),
+        radial-gradient(circle at 85% 100%, rgba(56, 189, 248, 0.06), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 36px 20px 56px;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 820px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand img {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      margin: 3px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .pill-live {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      color: #86efac;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .pill-live::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--green);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      text-align: center;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .card.primary {
+      border-color: rgba(34, 211, 238, 0.35);
+      background: linear-gradient(180deg, rgba(34, 211, 238, 0.06), var(--surface) 45%);
+    }
+
+    .tag {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--muted);
+    }
+
+    .card.primary .tag {
+      background: rgba(34, 211, 238, 0.15);
+      color: #67e8f9;
+    }
+
+    .qr-box {
+      background: #ffffff;
+      padding: 12px;
+      border-radius: 14px;
+      width: 188px;
+      height: 188px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    }
+
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .url-code {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: #e2e8f0;
+      word-break: break-all;
+      cursor: pointer;
+    }
+
+    .url-code:hover {
+      border-color: rgba(34, 211, 238, 0.45);
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .btn {
+      flex: 1;
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      text-decoration: none;
+      text-align: center;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+
+    .guide {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 18px;
+    }
+
+    .step h3 {
+      margin: 0 0 6px;
+      font-size: 14px;
+      color: #e2e8f0;
+    }
+
+    .step p {
+      margin: 0;
+      font-size: 12.8px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .step code {
+      color: #67e8f9;
+      background: rgba(34, 211, 238, 0.09);
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-size: 12px;
+    }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+
+    footer a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="/icon.png" alt="PenBridge" />
+        <div>
+          <h1>Connect iPad / Browser</h1>
+          <p id="hostSummary">Detecting network interfaces...</p>
+        </div>
+      </div>
+      <span class="pill-live">Web Bridge Active</span>
+    </header>
+
+    <div id="cards" class="grid"></div>
+
+    <section class="guide">
+      <div class="step">
+        <h3>1. Scan with iPad Camera</h3>
+        <p>Connect your iPad and Windows PC to the <strong>same Wi-Fi</strong>, or turn on <code>Windows Mobile Hotspot (5GHz)</code> on your laptop and join it from iPad (internet keeps working on both).</p>
+      </div>
+      <div class="step">
+        <h3>2. Full-Screen App Mode</h3>
+        <p>Open the link in <strong>iPad Safari</strong>, then tap <code>Share → Add to Home Screen</code> to launch PenBridge full-screen without browser bars.</p>
+      </div>
+      <div class="step">
+        <h3>3. Apple Pencil &amp; Gestures</h3>
+        <p>Apple Pencil pressure &amp; tilt map straight to <strong>Windows Ink</strong>. Use <strong>2-finger tap</strong> for Undo, <strong>3-finger tap</strong> for Redo, and <code>M1/2 ⇄</code> to switch monitors.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>Need zero-copy 120Hz WebCodecs over internet? Use <code>tailscale serve</code> HTTPS.</span>
+      <a href="/">Open Local Test Client →</a>
+    </footer>
+  </div>
+
+  <script>
+    // Compact ISO/IEC 18004 QR Code (Model 2, Byte mode, ECC Level M, Versions 1..6)
+    const QR = (() => {
+      const EXP = new Uint8Array(512);
+      const LOG = new Uint8Array(256);
+      for (let i = 0, x = 1; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+
+      function gfMul(a, b) {
+        return a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]];
+      }
+
+      function rsGenPoly(deg) {
+        let p = [1];
+        for (let i = 0; i < deg; i++) {
+          const next = new Array(p.length + 1).fill(0);
+          for (let j = 0; j < p.length; j++) {
+            next[j] ^= p[j];
+            next[j + 1] ^= gfMul(p[j], EXP[i]);
+          }
+          p = next;
+        }
+        return p;
+      }
+
+      function rsCompute(data, ecLen) {
+        const gen = rsGenPoly(ecLen);
+        const rem = new Uint8Array(ecLen);
+        for (const b of data) {
+          const factor = b ^ rem[0];
+          rem.copyWithin(0, 1);
+          rem[ecLen - 1] = 0;
+          if (factor !== 0) {
+            for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+          }
+        }
+        return rem;
+      }
+
+      // [version, size, totalDataCW, ecPerBlock, blocks, alignPos[]]
+      const VER = [
+        null,
+        [1, 21, 16, 10, 1, []],
+        [2, 25, 28, 16, 1, [6, 18]],
+        [3, 29, 44, 26, 1, [6, 22]],
+        [4, 33, 64, 18, 2, [6, 26]],
+        [5, 37, 86, 24, 2, [6, 30]],
+        [6, 41, 108, 16, 4, [6, 34]],
+      ];
+
+      function encodeBytes(text) {
+        const bytes = new TextEncoder().encode(text);
+        let spec = null;
+        for (let v = 1; v < VER.length; v++) {
+          // Byte mode: 4-bit mode + 8-bit count + bytes*8 + 4-bit terminator
+          if (bytes.length + 2 <= VER[v][2]) {
+            spec = VER[v];
+            break;
+          }
+        }
+        if (!spec) throw new Error("URL too long for QR");
+        const [, size, dataCW, ecPerBlock, blocks, align] = spec;
+
+        const bits = [];
+        const pushBits = (val, n) => {
+          for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+        };
+        pushBits(0b0100, 4); // Byte mode
+        pushBits(bytes.length, 8);
+        for (const b of bytes) pushBits(b, 8);
+        pushBits(0, Math.min(4, dataCW * 8 - bits.length));
+        while (bits.length % 8 !== 0) bits.push(0);
+
+        const cw = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let b = 0;
+          for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+          cw.push(b);
+        }
+        for (let pad = 0; cw.length < dataCW; pad++) {
+          cw.push(pad % 2 === 0 ? 0xec : 0x11);
+        }
+
+        const blockDataLen = Math.floor(dataCW / blocks);
+        const dataBlocks = [];
+        const ecBlocks = [];
+        for (let b = 0; b < blocks; b++) {
+          const slice = cw.slice(b * blockDataLen, (b + 1) * blockDataLen);
+          dataBlocks.push(slice);
+          ecBlocks.push(rsCompute(slice, ecPerBlock));
+        }
+
+        const stream = [];
+        for (let i = 0; i < blockDataLen; i++) {
+          for (let b = 0; b < blocks; b++) stream.push(dataBlocks[b][i]);
+        }
+        for (let i = 0; i < ecPerBlock; i++) {
+          for (let b = 0; b < blocks; b++) stream.push(ecBlocks[b][i]);
+        }
+
+        const grid = Array.from({ length: size }, () => new Int8Array(size));
+        const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+
+        const setFunc = (r, c, v) => {
+          if (r < 0 || c < 0 || r >= size || c >= size) return;
+          grid[r][c] = v ? 1 : 0;
+          isFunc[r][c] = 1;
+        };
+
+        // Finder patterns + separators
+        for (const [fr, fc] of [[0, 0], [0, size - 7], [size - 7, 0]]) {
+          for (let dr = -1; dr <= 7; dr++) {
+            for (let dc = -1; dc <= 7; dc++) {
+              const r = fr + dr, c = fc + dc;
+              if (r < 0 || c < 0 || r >= size || c >= size) continue;
+              const on =
+                dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6 &&
+                (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+              setFunc(r, c, on);
+            }
+          }
+        }
+
+        // Timing patterns
+        for (let i = 8; i < size - 8; i++) {
+          setFunc(6, i, i % 2 === 0);
+          setFunc(i, 6, i % 2 === 0);
+        }
+
+        // Alignment patterns
+        for (const ar of align) {
+          for (const ac of align) {
+            if (isFunc[ar][ac]) continue;
+            for (let dr = -2; dr <= 2; dr++) {
+              for (let dc = -2; dc <= 2; dc++) {
+                const on = Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0);
+                setFunc(ar + dr, ac + dc, on);
+              }
+            }
+          }
+        }
+
+        // Reserve format info & dark module
+        for (let i = 0; i <= 8; i++) {
+          if (!isFunc[8][i]) setFunc(8, i, 0);
+          if (!isFunc[i][8]) setFunc(i, 8, 0);
+        }
+        for (let i = 0; i < 8; i++) {
+          setFunc(8, size - 1 - i, 0);
+          setFunc(size - 1 - i, 8, 0);
+        }
+        setFunc(size - 8, 8, 1);
+
+        // Place data bits (mask 0: (r + c) % 2 === 0)
+        let bitIdx = 0;
+        const totalBits = stream.length * 8;
+        for (let right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          const upward = ((right + 1) & 2) === 0;
+          for (let step = 0; step < size; step++) {
+            const r = upward ? size - 1 - step : step;
+            for (let dx = 0; dx < 2; dx++) {
+              const c = right - dx;
+              if (isFunc[r][c]) continue;
+              let bit = 0;
+              if (bitIdx < totalBits) {
+                bit = (stream[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
+                bitIdx++;
+              }
+              grid[r][c] = bit ^ ((r + c) % 2 === 0 ? 1 : 0);
+            }
+          }
+        }
+
+        // Format bits for ECC Level M (00) + Mask 0 (000) -> 0b00000 -> BCH + XOR 0x5412 = 0x5412
+        const fmt = 0x5412;
+        for (let i = 0; i < 6; i++) setFunc(8, i, (fmt >>> (14 - i)) & 1);
+        setFunc(8, 7, (fmt >>> 8) & 1);
+        setFunc(8, 8, (fmt >>> 7) & 1);
+        setFunc(7, 8, (fmt >>> 6) & 1);
+        for (let i = 9; i < 15; i++) setFunc(14 - i, 8, (fmt >>> (14 - i)) & 1);
+        for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, (fmt >>> i) & 1);
+        for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, (fmt >>> (14 - i)) & 1);
+
+        return { size, grid };
+      }
+
+      function toSvg(text) {
+        const { size, grid } = encodeBytes(text);
+        const quiet = 2;
+        const dim = size + quiet * 2;
+        let path = "";
+        for (let r = 0; r < size; r++) {
+          for (let c = 0; c < size; c++) {
+            if (grid[r][c]) path += `M${c + quiet},${r + quiet}h1v1h-1z`;
+          }
+        }
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#fff"/><path d="${path}" fill="#090b0e"/></svg>`;
+      }
+
+      return { toSvg };
+    })();
+
+    async function boot() {
+      const res = await fetch("/api/info");
+      const info = await res.json();
+      const summary = document.getElementById("hostSummary");
+      summary.textContent = `${info.hostname} · Port ${info.web_port} · ${info.urls.length} interface(s) ready`;
+
+      const cards = document.getElementById("cards");
+      cards.innerHTML = "";
+
+      info.urls.forEach((item, idx) => {
+        const card = document.createElement("div");
+        card.className = "card" + (idx === 0 ? " primary" : "");
+        card.innerHTML = `
+          <span class="tag">${item.label}</span>
+          <div class="qr-box">${QR.toSvg(item.url)}</div>
+          <div class="url-code" title="Click to copy">${item.url}</div>
+          <div class="btn-row">
+            <button class="btn copy-btn">Copy URL</button>
+            <a class="btn" href="${item.url}" target="_blank">Open</a>
+          </div>
+        `;
+        const copyAction = () => {
+          navigator.clipboard?.writeText(item.url);
+          const btn = card.querySelector(".copy-btn");
+          btn.textContent = "Copied!";
+          setTimeout(() => (btn.textContent = "Copy URL"), 1400);
+        };
+        card.querySelector(".copy-btn").addEventListener("click", copyAction);
+        card.querySelector(".url-code").addEventListener("click", copyAction);
+        cards.appendChild(card);
+      });
+    }
+
+    boot().catch((e) => {
+      document.getElementById("hostSummary").textContent = "Failed to load host info: " + e;
+    });
+  </script>
+</body>
+</html>

@@ -17,18 +17,19 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_WRITE_DISCARD,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext,
-    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+    D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+    ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
+    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
+    ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
@@ -44,8 +45,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
     ICodecAPI, IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFSample, IMFTransform,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
@@ -461,6 +462,7 @@ struct CaptureEncodePipeline {
     bgra_in_view: ID3D11VideoProcessorInputView,
     nv12_textures: Vec<ID3D11Texture2D>,
     nv12_out_views: Vec<ID3D11VideoProcessorOutputView>,
+    nv12_staging: Option<ID3D11Texture2D>,
     video_context: ID3D11VideoContext,
     video_processor: ID3D11VideoProcessor,
     _video_enumerator: ID3D11VideoProcessorEnumerator,
@@ -588,6 +590,32 @@ impl CaptureEncodePipeline {
         let (mft, is_hardware, is_async) =
             create_h264_encoder_mft(&dxgi_manager, width, height, fps, bitrate_bps)?;
 
+        // When falling back to a CPU/SW H.264 MFT (e.g., laptops without a D3D-bound HW MFT),
+        // prepare a staging texture to read NV12 planes into a system memory IMFMediaBuffer.
+        let nv12_staging = if is_hardware {
+            None
+        } else {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut stg = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut stg)) }
+                .map_err(|e| format!("CreateTexture2D(NV12 staging) failed: {e}"))?;
+            stg
+        };
+
         let event_gen = if is_async {
             Some(
                 mft.cast::<IMFMediaEventGenerator>()
@@ -624,6 +652,7 @@ impl CaptureEncodePipeline {
             bgra_in_view,
             nv12_textures,
             nv12_out_views,
+            nv12_staging,
             video_context,
             video_processor,
             _video_enumerator: video_enumerator,
@@ -742,15 +771,67 @@ impl CaptureEncodePipeline {
 
         let sample: IMFSample =
             unsafe { MFCreateSample() }.map_err(|e| format!("MFCreateSample failed: {e}"))?;
-        let surface_buf = unsafe {
-            MFCreateDXGISurfaceBuffer(
-                &ID3D11Texture2D::IID,
-                &self.nv12_textures[slot],
-                0,
-                false,
-            )
-        }
-        .map_err(|e| format!("MFCreateDXGISurfaceBuffer failed: {e}"))?;
+        let surface_buf = if self.is_hardware {
+            unsafe {
+                MFCreateDXGISurfaceBuffer(
+                    &ID3D11Texture2D::IID,
+                    &self.nv12_textures[slot],
+                    0,
+                    false,
+                )
+            }
+            .map_err(|e| format!("MFCreateDXGISurfaceBuffer failed: {e}"))?
+        } else {
+            let staging = self
+                .nv12_staging
+                .as_ref()
+                .ok_or("missing NV12 staging texture for SW MFT")?;
+            let y_bytes = (self.width * self.height) as usize;
+            let uv_bytes = y_bytes / 2;
+            let total_bytes = (y_bytes + uv_bytes) as u32;
+            let mem_buf = unsafe { MFCreateMemoryBuffer(total_bytes) }
+                .map_err(|e| format!("MFCreateMemoryBuffer(NV12) failed: {e}"))?;
+            unsafe {
+                self.context
+                    .CopyResource(staging, &self.nv12_textures[slot]);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                self.context
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .map_err(|e| format!("NV12 staging Map failed: {e}"))?;
+                let mut dst_ptr: *mut u8 = ptr::null_mut();
+                let lock_res = mem_buf.Lock(&mut dst_ptr, None, None);
+                if let Err(e) = lock_res {
+                    self.context.Unmap(staging, 0);
+                    return Err(format!("NV12 mem_buf.Lock failed: {e}"));
+                }
+                let src_base = mapped.pData as *const u8;
+                let pitch = mapped.RowPitch as usize;
+                let w = self.width as usize;
+                let h = self.height as usize;
+                // Copy Y plane
+                for row in 0..h {
+                    ptr::copy_nonoverlapping(
+                        src_base.add(row * pitch),
+                        dst_ptr.add(row * w),
+                        w,
+                    );
+                }
+                // Copy interleaved UV plane
+                let uv_src = src_base.add(h * pitch);
+                let uv_dst = dst_ptr.add(h * w);
+                for row in 0..(h / 2) {
+                    ptr::copy_nonoverlapping(
+                        uv_src.add(row * pitch),
+                        uv_dst.add(row * w),
+                        w,
+                    );
+                }
+                let _ = mem_buf.Unlock();
+                let _ = mem_buf.SetCurrentLength(total_bytes);
+                self.context.Unmap(staging, 0);
+            }
+            mem_buf
+        };
 
         let duration_100ns = (10_000_000u64 / self.fps.max(1) as u64) as i64;
         unsafe {
@@ -1162,8 +1243,12 @@ fn apply_codec_api_low_latency(mft: &IMFTransform, fps: u32, bitrate_bps: u32) {
             let br = VARIANT::from(bitrate_bps);
             let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
 
-            let gop = VARIANT::from(fps.saturating_mul(2).max(60));
+            let gop = VARIANT::from(fps.max(60));
             let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+
+            // Disable B-frames so DTS == PTS for zero-reorder browser/tablet decoding.
+            let bframes = VARIANT::from(0u32);
+            let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &bframes);
 
             // Favor ultra-low-latency encoding speed for 120fps streaming.
             let qvs = VARIANT::from(15u32);
