@@ -1,13 +1,13 @@
 use host_core::adb::{UsbStatus, spawn_adb_watchdog};
 use host_core::discovery::{DEFAULT_DISCOVERY_PORT, spawn_discovery_responder};
 use host_core::monitor::{enable_per_monitor_dpi_awareness, list_monitors};
-use host_core::protocol::{DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT};
+use host_core::protocol::{DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT, ZOOM_MODE_AUTO};
 use host_core::server::{ServerConfig, run_input_server};
 use host_core::video::{VideoServerConfig, run_video_server};
 use host_core::web::{DEFAULT_WEB_PORT, spawn_web_bridge};
 use std::env;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -240,6 +240,7 @@ fn main() -> ExitCode {
         monitors,
         active_monitor,
         pressure_gamma_bits,
+        zoom_mode: Arc::new(AtomicU8::new(ZOOM_MODE_AUTO)),
         client_connected,
         dry_run: args.dry_run,
         verbose: args.verbose,

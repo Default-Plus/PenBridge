@@ -8,6 +8,8 @@ import android.graphics.RectF
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 
 /**
@@ -56,12 +58,20 @@ class PenCanvasView(
     private var lastTiltY: Short = 0
     private var hudCollapsed = false
 
-    // Multi-finger quick-tap gesture tracking (2-finger tap = Undo, 3-finger tap = Redo)
+    // Multi-finger gesture tracking: 1-finger pan, 2-finger pinch zoom & pan, 2/3-finger tap Undo/Redo
+    private var fingerPanEnabled = true
+    private var lastStylusTimeMs = 0L
     private var fingerGestureStartMs = 0L
     private var fingerMaxCount = 0
     private var fingerGestureValid = false
     private var fingerAnchorX = 0f
     private var fingerAnchorY = 0f
+    private var isFingerPanning = false
+    private var panFingerCount = 0
+    private var didPinchZoom = false
+    private var pinchAnchorDist = 0f
+    private var pinchAnchorMidX = 0f
+    private var pinchAnchorMidY = 0f
     private var toastText: String? = null
     private var toastUntilMs = 0L
 
@@ -126,6 +136,7 @@ class PenCanvasView(
     }
 
     private val hudRect = RectF()
+    private val panBtnRect = RectF()
     private val switchBtnRect = RectF()
     private val collapseBtnRect = RectF()
     private val pressureRect = RectF()
@@ -161,14 +172,18 @@ class PenCanvasView(
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER -> {
                 isHovering = true
+                lastStylusTimeMs = SystemClock.uptimeMillis()
+                endFingerPan()
                 emitCurrent(event, idx, PenProtocol.EVENT_HOVER_ENTER, includeHistory = false)
             }
             MotionEvent.ACTION_HOVER_MOVE -> {
                 isHovering = true
+                lastStylusTimeMs = SystemClock.uptimeMillis()
                 emitCurrent(event, idx, PenProtocol.EVENT_HOVER_MOVE, includeHistory = true)
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 isHovering = false
+                lastStylusTimeMs = SystemClock.uptimeMillis()
                 emitCurrent(event, idx, PenProtocol.EVENT_HOVER_EXIT, includeHistory = false)
             }
         }
@@ -188,6 +203,13 @@ class PenCanvasView(
                 invalidate()
                 return true
             }
+            if (!hudCollapsed && panBtnRect.contains(x, y)) {
+                endFingerPan()
+                fingerPanEnabled = !fingerPanEnabled
+                showToast(if (fingerPanEnabled) "Touch: Pan + Pinch Zoom" else "Touch: Locked (Pen Only)")
+                invalidate()
+                return true
+            }
             if (!hudCollapsed && switchBtnRect.contains(x, y)) {
                 onSwitchMonitor()
                 invalidate()
@@ -202,6 +224,8 @@ class PenCanvasView(
         }
         // Cancel any pending finger gesture as soon as stylus touches down.
         fingerGestureValid = false
+        endFingerPan()
+        lastStylusTimeMs = SystemClock.uptimeMillis()
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -237,38 +261,114 @@ class PenCanvasView(
         return toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
     }
 
+    private fun endFingerPan() {
+        if (!isFingerPanning) return
+        isFingerPanning = false
+        panFingerCount = 0
+        socketClient.enqueue(PenProtocol.encodePanPacket(PenProtocol.EVENT_PAN_END, 0f, 0f))
+    }
+
     private fun handleFingerGesture(event: MotionEvent) {
-        // Ignore finger gestures while S Pen is hovering or drawing (palm rejection).
-        if (isHovering || isContact) {
+        val now = SystemClock.uptimeMillis()
+        // Palm rejection: ignore finger gestures while S Pen is active or within 400ms of lift.
+        if (isHovering || isContact || (now - lastStylusTimeMs < 400L)) {
             fingerGestureValid = false
+            endFingerPan()
             return
         }
-        val now = SystemClock.uptimeMillis()
+
+        val panSlopPx = 24f
+        val zoomStepPx = 48f
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 fingerGestureStartMs = now
                 fingerMaxCount = 1
                 fingerGestureValid = true
+                didPinchZoom = false
                 fingerAnchorX = event.x
                 fingerAnchorY = event.y
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (fingerGestureValid) {
-                    fingerMaxCount = max(fingerMaxCount, event.pointerCount)
+                fingerMaxCount = max(fingerMaxCount, event.pointerCount)
+                if (isFingerPanning && panFingerCount != 2) {
+                    endFingerPan()
+                }
+                if (event.pointerCount == 2) {
+                    val x0 = event.getX(0)
+                    val y0 = event.getY(0)
+                    val x1 = event.getX(1)
+                    val y1 = event.getY(1)
+                    pinchAnchorDist = hypot(x1 - x0, y1 - y0)
+                    pinchAnchorMidX = (x0 + x1) * 0.5f
+                    pinchAnchorMidY = (y0 + y1) * 0.5f
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (fingerGestureValid) {
+                if (event.pointerCount == 2) {
+                    val x0 = event.getX(0)
+                    val y0 = event.getY(0)
+                    val x1 = event.getX(1)
+                    val y1 = event.getY(1)
+                    val dist = hypot(x1 - x0, y1 - y0)
+                    val midX = (x0 + x1) * 0.5f
+                    val midY = (y0 + y1) * 0.5f
+
+                    val distDelta = dist - pinchAnchorDist
+                    if (abs(distDelta) >= zoomStepPx) {
+                        if (isFingerPanning) endFingerPan()
+                        val steps = (distDelta / zoomStepPx).toInt()
+                        if (steps != 0) {
+                            val (nx, ny) = normalizeCoord(midX, midY)
+                            socketClient.enqueue(PenProtocol.encodeZoomPacket(nx, ny, steps * 120))
+                            pinchAnchorDist = dist
+                            pinchAnchorMidX = midX
+                            pinchAnchorMidY = midY
+                            didPinchZoom = true
+                            fingerGestureValid = false
+                        }
+                    } else if (fingerPanEnabled) {
+                        val midMove = hypot(midX - pinchAnchorMidX, midY - pinchAnchorMidY)
+                        if (isFingerPanning && panFingerCount == 2) {
+                            val (nx, ny) = normalizeCoord(midX, midY)
+                            socketClient.enqueue(PenProtocol.encodePanPacket(PenProtocol.EVENT_PAN_MOVE, nx, ny))
+                        } else if (!didPinchZoom && midMove > 32f) {
+                            val (nx, ny) = normalizeCoord(midX, midY)
+                            isFingerPanning = true
+                            panFingerCount = 2
+                            fingerGestureValid = false
+                            socketClient.enqueue(PenProtocol.encodePanPacket(PenProtocol.EVENT_PAN_START, nx, ny))
+                        }
+                    }
+                } else if (event.pointerCount == 1) {
                     val dx = event.x - fingerAnchorX
                     val dy = event.y - fingerAnchorY
                     if (dx * dx + dy * dy > 65f * 65f) {
                         fingerGestureValid = false
                     }
+                    if (fingerPanEnabled && !didPinchZoom && fingerMaxCount == 1) {
+                        if (isFingerPanning && panFingerCount == 1) {
+                            val (nx, ny) = normalizeCoord(event.x, event.y)
+                            socketClient.enqueue(PenProtocol.encodePanPacket(PenProtocol.EVENT_PAN_MOVE, nx, ny))
+                        } else if (hypot(dx, dy) > panSlopPx) {
+                            val (nx, ny) = normalizeCoord(event.x, event.y)
+                            isFingerPanning = true
+                            panFingerCount = 1
+                            fingerGestureValid = false
+                            socketClient.enqueue(PenProtocol.encodePanPacket(PenProtocol.EVENT_PAN_START, nx, ny))
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (isFingerPanning && event.pointerCount - 1 < panFingerCount) {
+                    endFingerPan()
                 }
             }
             MotionEvent.ACTION_UP -> {
+                endFingerPan()
                 val elapsed = now - fingerGestureStartMs
-                if (fingerGestureValid && elapsed in 15L..280L) {
+                if (fingerGestureValid && !didPinchZoom && elapsed in 15L..280L) {
                     when (fingerMaxCount) {
                         2 -> {
                             socketClient.enqueue(PenProtocol.encodeShortcutPacket(PenProtocol.SHORTCUT_UNDO))
@@ -282,10 +382,13 @@ class PenCanvasView(
                 }
                 fingerGestureValid = false
                 fingerMaxCount = 0
+                didPinchZoom = false
             }
             MotionEvent.ACTION_CANCEL -> {
+                endFingerPan()
                 fingerGestureValid = false
                 fingerMaxCount = 0
+                didPinchZoom = false
             }
         }
     }
@@ -472,6 +575,7 @@ class PenCanvasView(
         if (hudCollapsed) {
             collapseBtnRect.set(pad, pad, pad + 88f, pad + 48f)
             switchBtnRect.setEmpty()
+            panBtnRect.setEmpty()
             canvas.drawRoundRect(collapseBtnRect, 14f, 14f, hudBgPaint)
             canvas.drawRoundRect(collapseBtnRect, 14f, 14f, hudBorderPaint)
             statusDotPaint.color = statusDotColor()
@@ -480,7 +584,7 @@ class PenCanvasView(
             return
         }
 
-        val hudW = 670f
+        val hudW = 790f
         val hudH = 84f
         hudRect.set(pad, pad, pad + hudW, pad + hudH)
         canvas.drawRoundRect(hudRect, 16f, 16f, hudBgPaint)
@@ -491,12 +595,19 @@ class PenCanvasView(
         canvas.drawRoundRect(collapseBtnRect, 10f, 10f, btnBgPaint)
         canvas.drawText("—", collapseBtnRect.left + 11f, collapseBtnRect.top + 36f, hudTextPaint)
 
-        // Monitor switch button [Display 1/2 ⇄]
+        // Monitor switch button [M1/2 ⇄]
         switchBtnRect.set(pad + hudW - 236f, pad + 14f, pad + hudW - 66f, pad + hudH - 14f)
         canvas.drawRoundRect(switchBtnRect, 10f, 10f, btnBgPaint)
         canvas.drawRoundRect(switchBtnRect, 10f, 10f, hudBorderPaint)
         val monLabel = "M${monitorIdx + 1}/$monitorCount ⇄"
         canvas.drawText(monLabel, switchBtnRect.left + 26f, switchBtnRect.top + 37f, hudTextPaint)
+
+        // Touch pan/zoom toggle [Pan] / [Lock]
+        panBtnRect.set(pad + hudW - 352f, pad + 14f, pad + hudW - 246f, pad + hudH - 14f)
+        canvas.drawRoundRect(panBtnRect, 10f, 10f, btnBgPaint)
+        canvas.drawRoundRect(panBtnRect, 10f, 10f, hudBorderPaint)
+        val panLabel = if (fingerPanEnabled) "Pan ✓" else "Lock"
+        canvas.drawText(panLabel, panBtnRect.left + 18f, panBtnRect.top + 37f, hudTextPaint)
 
         // Connection status line
         statusDotPaint.color = statusDotColor()

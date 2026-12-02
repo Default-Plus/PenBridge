@@ -4,21 +4,21 @@ version = 4
 
 [[package]]
 name = "host-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "host-core",
 ]
 
 [[package]]
 name = "host-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "host-tray"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "host-core",
  "windows",

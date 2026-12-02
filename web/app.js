@@ -21,6 +21,10 @@
   const EV_PEN_CANCEL = 7;
   const EV_SWITCH_MONITOR = 8;
   const EV_SHORTCUT = 9;
+  const EV_PAN_START = 10;
+  const EV_PAN_MOVE = 11;
+  const EV_PAN_END = 12;
+  const EV_ZOOM = 13;
 
   const BTN_BARREL = 0x0001;
   const BTN_ERASER = 0x0004;
@@ -58,7 +62,7 @@
   let streamFps = 60;
   let monitorIdx = 0;
   let monitorCount = 1;
-  let allowFingerDraw = false;
+  let fingerMode = "pan"; // "pan" | "off" | "draw"
   let activeDecoderName = "Init";
   let videoBounds = { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
 
@@ -881,7 +885,11 @@
     pktView.setFloat32(8, Math.max(0, Math.min(1, xNorm)), true);
     pktView.setFloat32(12, Math.max(0, Math.min(1, yNorm)), true);
     pktView.setFloat32(16, Math.max(0, Math.min(1, pressure)), true);
-    pktView.setInt16(20, Math.max(-90, Math.min(90, Math.round(tiltX || 0))), true);
+    const tx =
+      eventType === EV_ZOOM
+        ? Math.max(-32768, Math.min(32767, Math.round(tiltX || 0)))
+        : Math.max(-90, Math.min(90, Math.round(tiltX || 0)));
+    pktView.setInt16(20, tx, true);
     pktView.setInt16(22, Math.max(-90, Math.min(90, Math.round(tiltY || 0))), true);
     pktView.setUint32(24, nowUs >>> 0, true);
     pktView.setUint32(28, Math.floor(nowUs / 0x100000000) >>> 0, true);
@@ -899,17 +907,43 @@
   }
 
   // =========================================================================
-  // Apple Pencil / Stylus + Multi-Finger Undo/Redo Gesture Handling
+  // Apple Pencil / Stylus + 1-Finger Pan + 2-Finger Pinch Zoom & Undo/Redo
   // =========================================================================
   let activePenPointerId = null;
   let penHovering = false;
   let lastPenActiveAt = 0;
 
-  // 2-finger Undo / 3-finger Redo quick-tap tracker
   const activeTouches = new Map();
   let gestureMaxFingers = 0;
   let gestureStartAt = 0;
   let gestureMoved = false;
+  let isPanning = false;
+  let panFingerCount = 0;
+  let didPinch = false;
+  let pinchAnchorDist = 0;
+  let pinchAnchorMidX = 0;
+  let pinchAnchorMidY = 0;
+
+  const PAN_SLOP_PX = 14;
+  const ZOOM_STEP_PX = 26;
+
+  function endActivePan() {
+    if (!isPanning) return;
+    isPanning = false;
+    panFingerCount = 0;
+    sendPenPacket(EV_PAN_END, 0, 0, 0, 0, 0, 0);
+  }
+
+  function twoFingerMetrics() {
+    const it = activeTouches.values();
+    const a = it.next().value;
+    const b = it.next().value;
+    if (!a || !b) return null;
+    const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+    return { dist, midX, midY };
+  }
 
   function mapToNormalized(clientX, clientY) {
     const x = (clientX - videoBounds.left) / Math.max(1, videoBounds.width);
@@ -943,13 +977,16 @@
     }
   }
 
-  function shouldAcceptPointer(e) {
+  function isPalmRejected() {
+    return penHovering || activePenPointerId !== null || performance.now() - lastPenActiveAt < 400;
+  }
+
+  function shouldAcceptPointerForDraw(e) {
     if (e.pointerType === "pen") return true;
     if (e.pointerType === "mouse") return true;
     if (e.pointerType === "touch") {
-      // Palm rejection: ignore stray palm touches within 450ms of Apple Pencil activity
-      if (performance.now() - lastPenActiveAt < 450) return false;
-      return allowFingerDraw && activeTouches.size <= 1;
+      if (isPalmRejected()) return false;
+      return fingerMode === "draw" && activeTouches.size <= 1;
     }
     return false;
   }
@@ -961,27 +998,49 @@
     }
 
     if (e.pointerType === "touch") {
-      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (isPalmRejected() && activeTouches.size === 0) {
+        return;
+      }
+      activeTouches.set(e.pointerId, {
+        startX: e.clientX,
+        startY: e.clientY,
+        x: e.clientX,
+        y: e.clientY,
+      });
+
       if (activeTouches.size === 1) {
         gestureMaxFingers = 1;
         gestureStartAt = performance.now();
         gestureMoved = false;
+        didPinch = false;
       } else {
         gestureMaxFingers = Math.max(gestureMaxFingers, activeTouches.size);
-        // Cancel any single-finger draw when a 2nd finger lands
+        // Cancel any single-finger draw or 1-finger pan when a 2nd finger lands
         if (activePenPointerId !== null) {
           const [nx, ny] = mapToNormalized(e.clientX, e.clientY);
           sendPenPacket(EV_PEN_CANCEL, 0, nx, ny, 0, 0, 0);
           activePenPointerId = null;
         }
+        if (isPanning && panFingerCount !== 2) {
+          endActivePan();
+        }
+        if (activeTouches.size === 2) {
+          const m = twoFingerMetrics();
+          if (m) {
+            pinchAnchorDist = m.dist;
+            pinchAnchorMidX = m.midX;
+            pinchAnchorMidY = m.midY;
+          }
+        }
+        return;
       }
-      if (activeTouches.size >= 2) return;
     }
 
     if (e.pointerType === "pen") {
       lastPenActiveAt = performance.now();
+      endActivePan();
     }
-    if (!shouldAcceptPointer(e)) return;
+    if (!shouldAcceptPointerForDraw(e)) return;
 
     activePenPointerId = e.pointerId;
     try { inputLayer.setPointerCapture(e.pointerId); } catch (_) {}
@@ -997,11 +1056,61 @@
     e.preventDefault();
 
     if (e.pointerType === "touch" && activeTouches.has(e.pointerId)) {
-      const start = activeTouches.get(e.pointerId);
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 26) {
+      const t = activeTouches.get(e.pointerId);
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (Math.hypot(t.x - t.startX, t.y - t.startY) > 22) {
         gestureMoved = true;
       }
+
+      // 2-finger pinch zoom & 2-finger canvas pan
+      if (activeTouches.size === 2 && !isPalmRejected()) {
+        const m = twoFingerMetrics();
+        if (m) {
+          const distDelta = m.dist - pinchAnchorDist;
+          if (Math.abs(distDelta) >= ZOOM_STEP_PX) {
+            if (isPanning) endActivePan();
+            const steps = Math.trunc(distDelta / ZOOM_STEP_PX);
+            const [nx, ny] = mapToNormalized(m.midX, m.midY);
+            sendPenPacket(EV_ZOOM, 0, nx, ny, 0, steps * 120, 0);
+            pinchAnchorDist = m.dist;
+            pinchAnchorMidX = m.midX;
+            pinchAnchorMidY = m.midY;
+            didPinch = true;
+            gestureMoved = true;
+          } else if (fingerMode !== "off") {
+            const midMove = Math.hypot(m.midX - pinchAnchorMidX, m.midY - pinchAnchorMidY);
+            if (isPanning && panFingerCount === 2) {
+              const [nx, ny] = mapToNormalized(m.midX, m.midY);
+              sendPenPacket(EV_PAN_MOVE, 0, nx, ny, 0, 0, 0);
+            } else if (!didPinch && midMove > 16) {
+              const [nx, ny] = mapToNormalized(m.midX, m.midY);
+              isPanning = true;
+              panFingerCount = 2;
+              gestureMoved = true;
+              sendPenPacket(EV_PAN_START, 0, nx, ny, 0, 0, 0);
+            }
+          }
+        }
+        return;
+      }
+
       if (activeTouches.size >= 2) return;
+
+      // 1-finger camera pan (Space + Drag) when in "pan" mode
+      if (activeTouches.size === 1 && fingerMode === "pan" && !isPalmRejected()) {
+        if (isPanning && panFingerCount === 1) {
+          const [nx, ny] = mapToNormalized(t.x, t.y);
+          sendPenPacket(EV_PAN_MOVE, 0, nx, ny, 0, 0, 0);
+        } else if (!didPinch && gestureMaxFingers === 1 && Math.hypot(t.x - t.startX, t.y - t.startY) > PAN_SLOP_PX) {
+          const [nx, ny] = mapToNormalized(t.x, t.y);
+          isPanning = true;
+          panFingerCount = 1;
+          gestureMoved = true;
+          sendPenPacket(EV_PAN_START, 0, nx, ny, 0, 0, 0);
+        }
+        return;
+      }
     }
 
     if (e.pointerType === "pen") {
@@ -1036,15 +1145,19 @@
 
     if (e.pointerType === "touch") {
       activeTouches.delete(e.pointerId);
-      if (activeTouches.size === 0 && gestureMaxFingers >= 2) {
+      if (isPanning && activeTouches.size < panFingerCount) {
+        endActivePan();
+      }
+      if (activeTouches.size === 0) {
         const elapsed = performance.now() - gestureStartAt;
-        if (!gestureMoved && elapsed < 300) {
+        if (!gestureMoved && !didPinch && elapsed < 300 && gestureMaxFingers >= 2) {
           if (gestureMaxFingers === 2) sendShortcut(SHORTCUT_UNDO, "Undo (Ctrl+Z)");
           else if (gestureMaxFingers >= 3) sendShortcut(SHORTCUT_REDO, "Redo (Ctrl+Y)");
         }
         gestureMaxFingers = 0;
-        return;
+        didPinch = false;
       }
+      if (activePenPointerId !== e.pointerId) return;
     }
 
     if (activePenPointerId !== e.pointerId) return;
@@ -1102,10 +1215,23 @@
 
   btnTouch.addEventListener("click", (e) => {
     e.stopPropagation();
-    allowFingerDraw = !allowFingerDraw;
-    btnTouch.textContent = allowFingerDraw ? "Pen + Finger" : "Pen Only";
-    btnTouch.classList.toggle("on", allowFingerDraw);
-    showToast(allowFingerDraw ? "Finger touch enabled" : "Palm rejection active (Pen Only)");
+    endActivePan();
+    if (fingerMode === "pan") {
+      fingerMode = "off";
+      btnTouch.textContent = "Pen Only";
+      btnTouch.classList.remove("on");
+      showToast("Palm lock ON (Pen Only · 2/3-finger Undo/Redo)");
+    } else if (fingerMode === "off") {
+      fingerMode = "draw";
+      btnTouch.textContent = "Finger: Draw";
+      btnTouch.classList.add("on");
+      showToast("Finger draws/clicks + 2-finger pinch zoom");
+    } else {
+      fingerMode = "pan";
+      btnTouch.textContent = "Finger: Pan";
+      btnTouch.classList.add("on");
+      showToast("1-finger pan (Space+Drag) + 2-finger pinch zoom");
+    }
   });
 
   btnFull.addEventListener("click", (e) => {

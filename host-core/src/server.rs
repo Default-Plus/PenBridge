@@ -1,12 +1,12 @@
 //! Low-latency TCP input server receiving 32-byte PenBridge binary packets over USB (adb reverse).
 
 use crate::monitor::{MonitorRect, list_monitors};
-use crate::pen::{PenInjector, inject_shortcut};
+use crate::pen::{CanvasGestureController, PenInjector, inject_shortcut};
 use crate::protocol::{INPUT_PACKET_SIZE, MONITOR_SWITCH_NEXT, PenEventType, PenPacket};
 use std::io::{ErrorKind, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -15,6 +15,7 @@ pub struct ServerConfig {
     pub monitors: Vec<MonitorRect>,
     pub active_monitor: Arc<AtomicUsize>,
     pub pressure_gamma_bits: Arc<AtomicU32>,
+    pub zoom_mode: Arc<AtomicU8>,
     pub client_connected: Arc<AtomicBool>,
     pub dry_run: bool,
     pub verbose: bool,
@@ -45,16 +46,20 @@ pub fn run_input_server(mut config: ServerConfig) -> Result<(), String> {
     } else {
         Some(PenInjector::new(initial_monitor, initial_gamma)?)
     };
+    let mut gestures = CanvasGestureController::new();
 
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
                 let peer = stream.peer_addr().ok();
                 config.client_connected.store(true, Ordering::Release);
-                if let Err(err) = handle_client(stream, peer, injector.as_mut(), &mut config) {
+                if let Err(err) =
+                    handle_client(stream, peer, injector.as_mut(), &mut gestures, &mut config)
+                {
                     eprintln!("[PenBridge] Input session ended with error: {err}");
                 }
                 config.client_connected.store(false, Ordering::Release);
+                gestures.pan_end();
                 if let Some(inj) = injector.as_mut() {
                     let _ = inj.reset();
                 }
@@ -73,6 +78,7 @@ fn handle_client(
     mut stream: TcpStream,
     peer: Option<SocketAddr>,
     mut injector: Option<&mut PenInjector>,
+    gestures: &mut CanvasGestureController,
     config: &mut ServerConfig,
 ) -> Result<(), String> {
     stream
@@ -111,7 +117,26 @@ fn handle_client(
             }
         };
 
+        // Sync if monitor or pressure curve was changed from the tray menu.
+        let desired_idx = config.active_monitor.load(Ordering::Acquire);
+        if desired_idx != synced_monitor_idx {
+            gestures.pan_end();
+            if let Ok(fresh) = list_monitors() {
+                if !fresh.is_empty() {
+                    config.monitors = fresh;
+                }
+            }
+            let clamped = desired_idx.min(config.monitors.len().saturating_sub(1));
+            if let Some(target) = config.monitors.get(clamped).cloned() {
+                if let Some(inj) = injector.as_deref_mut() {
+                    inj.set_monitor(target);
+                }
+                synced_monitor_idx = clamped;
+            }
+        }
+
         if pkt.event_type == PenEventType::Shortcut {
+            gestures.pan_end();
             if !config.dry_run {
                 if let Some(inj) = injector.as_deref_mut() {
                     let _ = inj.reset();
@@ -125,6 +150,7 @@ fn handle_client(
         }
 
         if pkt.event_type == PenEventType::SwitchMonitor {
+            gestures.pan_end();
             if let Ok(fresh) = list_monitors() {
                 if !fresh.is_empty() {
                     config.monitors = fresh;
@@ -147,21 +173,37 @@ fn handle_client(
             continue;
         }
 
-        // Sync if monitor or pressure curve was changed from the tray menu.
-        let desired_idx = config.active_monitor.load(Ordering::Acquire);
-        if desired_idx != synced_monitor_idx {
-            if let Ok(fresh) = list_monitors() {
-                if !fresh.is_empty() {
-                    config.monitors = fresh;
-                }
+        if matches!(
+            pkt.event_type,
+            PenEventType::PanStart | PenEventType::PanMove | PenEventType::PanEnd | PenEventType::Zoom
+        ) {
+            let mon = &config.monitors[synced_monitor_idx.min(config.monitors.len() - 1)];
+            if config.verbose || config.dry_run {
+                println!(
+                    "  Gesture {:?} norm=({:.3},{:.3}) delta={}",
+                    pkt.event_type, pkt.x_norm, pkt.y_norm, pkt.tilt_x
+                );
             }
-            let clamped = desired_idx.min(config.monitors.len().saturating_sub(1));
-            if let Some(target) = config.monitors.get(clamped).cloned() {
+            if !config.dry_run {
                 if let Some(inj) = injector.as_deref_mut() {
-                    inj.set_monitor(target);
+                    let _ = inj.reset();
                 }
-                synced_monitor_idx = clamped;
+                match pkt.event_type {
+                    PenEventType::PanStart => gestures.pan_start(mon, pkt.x_norm, pkt.y_norm),
+                    PenEventType::PanMove => gestures.pan_move(mon, pkt.x_norm, pkt.y_norm),
+                    PenEventType::PanEnd => gestures.pan_end(),
+                    PenEventType::Zoom => {
+                        let mode = config.zoom_mode.load(Ordering::Acquire);
+                        gestures.zoom(mon, pkt.x_norm, pkt.y_norm, pkt.tilt_x, mode);
+                    }
+                    _ => {}
+                }
             }
+            continue;
+        }
+
+        if gestures.is_panning() {
+            gestures.pan_end();
         }
 
         let desired_gamma_bits = config.pressure_gamma_bits.load(Ordering::Acquire);

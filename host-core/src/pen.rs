@@ -1,15 +1,22 @@
 //! Windows Ink synthetic pen injector backed by `CreateSyntheticPointerDevice`.
 
 use crate::monitor::{MonitorRect, virtual_screen_origin};
-use crate::protocol::{PenEventType, PenPacket, SHORTCUT_FIT_VIEW, SHORTCUT_REDO, SHORTCUT_UNDO};
+use crate::protocol::{
+    PenEventType, PenPacket, SHORTCUT_FIT_VIEW, SHORTCUT_REDO, SHORTCUT_UNDO, ZOOM_MODE_ALT,
+    ZOOM_MODE_CTRL,
+};
+use std::thread;
+use std::time::Duration;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-    VK_0, VK_CONTROL, VK_Y, VK_Z,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_0, VK_CONTROL, VK_LCONTROL,
+    VK_LMENU, VK_SPACE, VK_Y, VK_Z,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_BUTTON_CHANGE_TYPE, POINTER_CHANGE_FIRSTBUTTON_DOWN,
@@ -18,12 +25,14 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_NONE, PEN_MASK_PRESSURE,
-    PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
+    GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowTextW, PEN_FLAG_BARREL,
+    PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_NONE, PEN_MASK_PRESSURE, PEN_MASK_TILT_X,
+    PEN_MASK_TILT_Y, PT_PEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 const MAX_WINDOWS_PEN_PRESSURE: f32 = 1024.0;
-const SYNTHETIC_PEN_ID: u32 = 0;
+const SYNTHETIC_PEN_ID: u32 = 1;
 
 pub struct PenInjector {
     device: HSYNTHETICPOINTERDEVICE,
@@ -235,7 +244,12 @@ impl PenInjector {
             PenEventType::PenCancel => {
                 self.reset()?;
             }
-            PenEventType::SwitchMonitor | PenEventType::Shortcut => {}
+            PenEventType::SwitchMonitor
+            | PenEventType::Shortcut
+            | PenEventType::PanStart
+            | PenEventType::PanMove
+            | PenEventType::PanEnd
+            | PenEventType::Zoom => {}
         }
 
         Ok(())
@@ -374,6 +388,236 @@ pub fn inject_shortcut(code: u16) {
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+/// Manages canvas camera pan (`Space` + Left Mouse Drag) and pinch zoom (`Alt`/`Ctrl` + Mouse Wheel)
+/// with automatic Adobe foreground window detection and guaranteed key-release safety.
+pub struct CanvasGestureController {
+    panning: bool,
+}
+
+impl Default for CanvasGestureController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CanvasGestureController {
+    pub fn new() -> Self {
+        Self { panning: false }
+    }
+
+    pub fn is_panning(&self) -> bool {
+        self.panning
+    }
+
+    pub fn pan_start(&mut self, monitor: &MonitorRect, x_norm: f32, y_norm: f32) {
+        let (ax, ay) = map_to_mouse_absolute(monitor, x_norm, y_norm);
+        if self.panning {
+            send_mouse_move(ax, ay);
+            return;
+        }
+        send_mouse_move(ax, ay);
+        send_key_scan(VK_SPACE, 0x39, false);
+        // Brief pause so Photoshop / CSP activates Hand Tool before mouse-down arrives.
+        thread::sleep(Duration::from_millis(12));
+        send_mouse_button(ax, ay, MOUSEEVENTF_LEFTDOWN);
+        self.panning = true;
+    }
+
+    pub fn pan_move(&mut self, monitor: &MonitorRect, x_norm: f32, y_norm: f32) {
+        if !self.panning {
+            self.pan_start(monitor, x_norm, y_norm);
+            return;
+        }
+        let (ax, ay) = map_to_mouse_absolute(monitor, x_norm, y_norm);
+        send_mouse_move(ax, ay);
+    }
+
+    pub fn pan_end(&mut self) {
+        if !self.panning {
+            return;
+        }
+        let up = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTUP,
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe {
+            SendInput(&[up], std::mem::size_of::<INPUT>() as i32);
+        }
+        thread::sleep(Duration::from_millis(8));
+        send_key_scan(VK_SPACE, 0x39, true);
+        self.panning = false;
+    }
+
+    pub fn zoom(
+        &mut self,
+        monitor: &MonitorRect,
+        x_norm: f32,
+        y_norm: f32,
+        wheel_delta: i16,
+        zoom_mode: u8,
+    ) {
+        if wheel_delta == 0 {
+            return;
+        }
+        if self.panning {
+            self.pan_end();
+        }
+
+        let (ax, ay) = map_to_mouse_absolute(monitor, x_norm, y_norm);
+        let use_alt = match zoom_mode {
+            ZOOM_MODE_ALT => true,
+            ZOOM_MODE_CTRL => false,
+            _ => is_adobe_foreground_window(),
+        };
+        let (mod_vk, mod_scan) = if use_alt {
+            (VK_LMENU, 0x38u16)
+        } else {
+            (VK_LCONTROL, 0x1Du16)
+        };
+
+        let move_in = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: ax,
+                    dy: ay,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    ..Default::default()
+                },
+            },
+        };
+        let mod_down = make_key_scan_input(mod_vk, mod_scan, false);
+        let wheel = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    mouseData: (wheel_delta as i32) as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    ..Default::default()
+                },
+            },
+        };
+        let mod_up = make_key_scan_input(mod_vk, mod_scan, true);
+
+        let inputs = [move_in, mod_down, wheel, mod_up];
+        unsafe {
+            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+impl Drop for CanvasGestureController {
+    fn drop(&mut self) {
+        self.pan_end();
+    }
+}
+
+fn map_to_mouse_absolute(monitor: &MonitorRect, x_norm: f32, y_norm: f32) -> (i32, i32) {
+    let (px, py) = monitor.map_normalized(x_norm, y_norm);
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(2);
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(2);
+    let ax = (((px - vx) as i64 * 65535) / (vw - 1) as i64).clamp(0, 65535) as i32;
+    let ay = (((py - vy) as i64 * 65535) / (vh - 1) as i64).clamp(0, 65535) as i32;
+    (ax, ay)
+}
+
+fn make_key_scan_input(vk: VIRTUAL_KEY, scan: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: if key_up { KEYEVENTF_KEYUP } else { Default::default() },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn send_key_scan(vk: VIRTUAL_KEY, scan: u16, key_up: bool) {
+    let inp = make_key_scan_input(vk, scan, key_up);
+    unsafe {
+        SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn send_mouse_move(ax: i32, ay: i32) {
+    let inp = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: ax,
+                dy: ay,
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe {
+        SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn send_mouse_button(
+    ax: i32,
+    ay: i32,
+    btn_flag: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+) {
+    let inp = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: ax,
+                dy: ay,
+                dwFlags: MOUSEEVENTF_MOVE
+                    | MOUSEEVENTF_ABSOLUTE
+                    | MOUSEEVENTF_VIRTUALDESK
+                    | btn_flag,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe {
+        SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Detects Adobe Creative Cloud apps (Photoshop, Illustrator, After Effects, InDesign)
+/// whose default canvas zoom shortcut is `Alt + Mouse Wheel` instead of `Ctrl + Mouse Wheel`.
+fn is_adobe_foreground_window() -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut class_buf = [0u16; 128];
+    let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) }.max(0) as usize;
+    let class_lower = String::from_utf16_lossy(&class_buf[..class_len]).to_ascii_lowercase();
+    if class_lower.contains("photoshop")
+        || class_lower.contains("illustrator")
+        || class_lower.contains("indesign")
+        || class_lower.contains("ae_capplication")
+    {
+        return true;
+    }
+
+    let mut title_buf = [0u16; 256];
+    let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) }.max(0) as usize;
+    let title_lower = String::from_utf16_lossy(&title_buf[..title_len]).to_ascii_lowercase();
+    title_lower.contains("photoshop")
+        || title_lower.contains("illustrator")
+        || title_lower.contains("after effects")
+        || title_lower.contains("indesign")
 }
 
 #[cfg(test)]

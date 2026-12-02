@@ -27,6 +27,11 @@ pub const SHORTCUT_UNDO: u16 = 1; // Ctrl + Z
 pub const SHORTCUT_REDO: u16 = 2; // Ctrl + Y
 pub const SHORTCUT_FIT_VIEW: u16 = 3; // Ctrl + 0
 
+/// Zoom modifier key mode for pinch-to-zoom gestures.
+pub const ZOOM_MODE_AUTO: u8 = 0; // Adobe (Photoshop/Illustrator/AE/InDesign) -> Alt+Wheel, others -> Ctrl+Wheel
+pub const ZOOM_MODE_ALT: u8 = 1;
+pub const ZOOM_MODE_CTRL: u8 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PenEventType {
@@ -39,6 +44,10 @@ pub enum PenEventType {
     PenCancel = 7,
     SwitchMonitor = 8,
     Shortcut = 9,
+    PanStart = 10,
+    PanMove = 11,
+    PanEnd = 12,
+    Zoom = 13,
 }
 
 impl TryFrom<u8> for PenEventType {
@@ -55,6 +64,10 @@ impl TryFrom<u8> for PenEventType {
             7 => Ok(Self::PenCancel),
             8 => Ok(Self::SwitchMonitor),
             9 => Ok(Self::Shortcut),
+            10 => Ok(Self::PanStart),
+            11 => Ok(Self::PanMove),
+            12 => Ok(Self::PanEnd),
+            13 => Ok(Self::Zoom),
             other => Err(ProtocolError::UnknownEventType(other)),
         }
     }
@@ -108,8 +121,14 @@ impl PenPacket {
         let x_norm = f32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]).clamp(0.0, 1.0);
         let y_norm = f32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]).clamp(0.0, 1.0);
         let pressure = f32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]).clamp(0.0, 1.0);
-        let tilt_x = i16::from_le_bytes([buf[20], buf[21]]).clamp(-90, 90);
-        let tilt_y = i16::from_le_bytes([buf[22], buf[23]]).clamp(-90, 90);
+        let raw_tilt_x = i16::from_le_bytes([buf[20], buf[21]]);
+        let raw_tilt_y = i16::from_le_bytes([buf[22], buf[23]]);
+        let (tilt_x, tilt_y) = if event_type == PenEventType::Zoom {
+            // For Zoom events, tilt_x carries signed Win32 wheel delta (e.g., +120 / -120).
+            (raw_tilt_x, raw_tilt_y)
+        } else {
+            (raw_tilt_x.clamp(-90, 90), raw_tilt_y.clamp(-90, 90))
+        };
         let timestamp_us = u64::from_le_bytes([
             buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
         ]);
@@ -228,5 +247,22 @@ mod tests {
         assert_eq!(u32::from_le_bytes([cfg[0], cfg[1], cfg[2], cfg[3]]), 2560);
         assert_eq!(u16::from_le_bytes([cfg[12], cfg[13]]), 1);
         assert_eq!(u16::from_le_bytes([cfg[14], cfg[15]]), 2);
+    }
+
+    #[test]
+    fn roundtrip_zoom_delta_without_tilt_clamp() {
+        let pkt = PenPacket {
+            event_type: PenEventType::Zoom,
+            buttons: 0,
+            x_norm: 0.5,
+            y_norm: 0.5,
+            pressure: 0.0,
+            tilt_x: -240,
+            tilt_y: 0,
+            timestamp_us: 999,
+        };
+        let decoded = PenPacket::decode(&pkt.encode()).expect("zoom decode");
+        assert_eq!(decoded.event_type, PenEventType::Zoom);
+        assert_eq!(decoded.tilt_x, -240);
     }
 }

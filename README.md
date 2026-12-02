@@ -22,8 +22,8 @@
 ## 주요 특징
 
 - **GPU Zero-Copy 120fps 스트리밍 파이프라인:** **DXGI Desktop Duplication**으로 화면을 VRAM에서 바로 캡처하고, **D3D11 VideoProcessor(`BGRA → NV12`)**와 **하드웨어 H.264 MFT (NVIDIA NVENC / Intel QuickSync / AMD AMF)**로 저지연 인코딩합니다. 내장·외장 듀얼 GPU 환경에서도 일치하는 어댑터를 자동 선택하며, 하드웨어 인코더가 없는 노트북은 **CPU SW H.264 MFT**로 자동 폴백됩니다.
-- **iPad · 모든 브라우저 무설치 PWA 지원 (v0.3):** `PenBridge.exe` 내부에 순수 Rust HTTP + WebSocket 브리지(`:7881`)와 **QR 코드 연결 화면**이 내장되어 있습니다. App Store · Xcode · Sideloadly · 7일 재서명 없이 **iPad 카메라로 QR만 스캔**하면 Safari에서 하드웨어 H.264(`WebCodecs` / `ManagedMediaSource` fMP4)와 **Apple Pencil 필압 · 틸트 · 호버 · 팜 리젝션 · 2/3손가락 실행취소**가 바로 동작합니다.
-- **네이티브 Windows Ink (`PT_PEN`) 주입:** 커스텀 커널 드라이버 없이 Win32 `CreateSyntheticPointerDevice(PT_PEN)`으로 실제 **필압(감마 커브 조절), 틸트(`tiltX`/`tiltY`), 호버 커서, 사이드 버튼, 지우개**를 주입하며, 음수 좌표가 포함된 듀얼 모니터(`SM_XVIRTUALSCREEN`)에서도 1:1 픽셀 정확도로 매핑됩니다.
+- **iPad · 모든 브라우저 무설치 PWA 지원 (v0.3):** `PenBridge.exe` 내부에 순수 Rust HTTP + WebSocket 브리지(`:7881`)와 **QR 코드 연결 화면**이 내장되어 있습니다. App Store · Xcode · Sideloadly · 7일 재서명 없이 **iPad 카메라로 QR만 스캔**하면 Safari에서 하드웨어 H.264(`WebCodecs` / `ManagedMediaSource` fMP4)와 **Apple Pencil 필압 · 틸트 · 호버 · 1손가락 카메라 팬 · 2손가락 핀치 줌 · 2/3손가락 실행취소**가 바로 동작합니다.
+- **네이티브 Windows Ink (`PT_PEN`) + 멀티터치 캔버스 제스처 (v0.3.1):** 커스텀 커널 드라이버 없이 Win32 `CreateSyntheticPointerDevice(PT_PEN)`으로 실제 **필압(감마 커브 조절), 틸트(`tiltX`/`tiltY`), 호버 커서, 사이드 버튼, 지우개**를 주입하며, 음수 좌표가 포함된 듀얼 모니터(`SM_XVIRTUALSCREEN`)에서도 1:1 픽셀 정확도로 매핑됩니다. **1손가락 드래그(카메라 이동 `Space+Drag`)**와 **2손가락 핀치 줌(활성 창 자동 감지: 포토샵/어도비 계열 `Alt+휠`, 클립스튜디오·Figma 등 `Ctrl+휠`)**을 Android 앱과 iPad Safari PWA 양쪽에서 모두 지원합니다.
 - **안드로이드 3단계 무설정 자동 연결:** IP 입력 없이 아래 순서로 호스트를 자동 탐색합니다.
   1. **USB ADB** (USB 디버깅 활성화 시 `adb reverse` 자동 구성)
   2. **USB 테더링** (`rndis`/`ncm` C-to-C 유선 직결 — **개발자 옵션·USB 디버깅 불필요**)

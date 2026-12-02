@@ -31,6 +31,10 @@ object PenProtocol {
     const val EVENT_PEN_CANCEL: Byte = 7
     const val EVENT_SWITCH_MONITOR: Byte = 8
     const val EVENT_SHORTCUT: Byte = 9
+    const val EVENT_PAN_START: Byte = 10
+    const val EVENT_PAN_MOVE: Byte = 11
+    const val EVENT_PAN_END: Byte = 12
+    const val EVENT_ZOOM: Byte = 13
 
     const val BTN_BARREL: Int = 0x0001
     const val BTN_INVERTED: Int = 0x0002
@@ -104,6 +108,32 @@ object PenProtocol {
             yNorm = 0f,
             pressure = 0f,
             tiltX = 0,
+            tiltY = 0,
+            timestampUs = 0L,
+        )
+    }
+
+    fun encodePanPacket(eventType: Byte, xNorm: Float, yNorm: Float): ByteArray {
+        return encodePacket(
+            eventType = eventType,
+            buttons = 0,
+            xNorm = xNorm,
+            yNorm = yNorm,
+            pressure = 0f,
+            tiltX = 0,
+            tiltY = 0,
+            timestampUs = 0L,
+        )
+    }
+
+    fun encodeZoomPacket(xNorm: Float, yNorm: Float, wheelDelta: Int): ByteArray {
+        return encodePacket(
+            eventType = EVENT_ZOOM,
+            buttons = 0,
+            xNorm = xNorm,
+            yNorm = yNorm,
+            pressure = 0f,
+            tiltX = wheelDelta.coerceIn(-32768, 32767).toShort(),
             tiltY = 0,
             timestampUs = 0L,
         )

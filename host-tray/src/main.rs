@@ -3,7 +3,9 @@
 use host_core::adb::{UsbStatus, launch_tablet_app, spawn_adb_watchdog};
 use host_core::discovery::{DEFAULT_DISCOVERY_PORT, spawn_discovery_responder};
 use host_core::monitor::{enable_per_monitor_dpi_awareness, list_monitors};
-use host_core::protocol::{DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT};
+use host_core::protocol::{
+    DEFAULT_INPUT_PORT, DEFAULT_VIDEO_PORT, ZOOM_MODE_ALT, ZOOM_MODE_AUTO, ZOOM_MODE_CTRL,
+};
 use host_core::server::{ServerConfig, run_input_server};
 use host_core::video::{VideoServerConfig, run_video_server};
 use host_core::web::{DEFAULT_WEB_PORT, spawn_web_bridge};
@@ -13,7 +15,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use windows::Win32::Foundation::{
@@ -54,6 +56,9 @@ const CMD_PRESET_120_60: usize = 2003;
 const CMD_GAMMA_SOFT: usize = 3001;
 const CMD_GAMMA_LINEAR: usize = 3002;
 const CMD_GAMMA_FIRM: usize = 3003;
+const CMD_ZOOM_AUTO: usize = 3101;
+const CMD_ZOOM_ALT: usize = 3102;
+const CMD_ZOOM_CTRL: usize = 3103;
 const CMD_LAUNCH_TABLET: usize = 4001;
 const CMD_RECONNECT_USB: usize = 4002;
 const CMD_AUTOSTART: usize = 4003;
@@ -65,6 +70,7 @@ struct AppState {
     target_fps: Arc<AtomicU32>,
     bitrate_bps: Arc<AtomicU32>,
     pressure_gamma_bits: Arc<AtomicU32>,
+    zoom_mode: Arc<AtomicU8>,
     client_connected: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     force_adb: Arc<AtomicBool>,
@@ -344,6 +350,29 @@ fn show_tray_menu(hwnd: HWND) {
 
     append_sep(hmenu);
 
+    // Pinch-to-zoom modifier key mode
+    let cur_zoom = st.zoom_mode.load(Ordering::Acquire);
+    append_item(
+        hmenu,
+        CMD_ZOOM_AUTO,
+        "Pinch Zoom: Auto (Adobe Alt / Ctrl)",
+        MF_STRING | if cur_zoom == ZOOM_MODE_AUTO { MF_CHECKED } else { MF_UNCHECKED },
+    );
+    append_item(
+        hmenu,
+        CMD_ZOOM_ALT,
+        "Pinch Zoom: Alt + Wheel (Photoshop)",
+        MF_STRING | if cur_zoom == ZOOM_MODE_ALT { MF_CHECKED } else { MF_UNCHECKED },
+    );
+    append_item(
+        hmenu,
+        CMD_ZOOM_CTRL,
+        "Pinch Zoom: Ctrl + Wheel (CSP / Figma)",
+        MF_STRING | if cur_zoom == ZOOM_MODE_CTRL { MF_CHECKED } else { MF_UNCHECKED },
+    );
+
+    append_sep(hmenu);
+
     append_item(hmenu, CMD_OPEN_IPAD_QR, "Connect iPad / Browser (QR)...", MF_STRING);
     append_item(hmenu, CMD_LAUNCH_TABLET, "Launch PenBridge on Galaxy Tab", MF_STRING);
     append_item(hmenu, CMD_RECONNECT_USB, "Reconnect USB (adb reverse)", MF_STRING);
@@ -411,6 +440,15 @@ fn handle_menu_command(hwnd: HWND, cmd: usize, monitors: &[host_core::monitor::M
             CMD_GAMMA_FIRM => {
                 st.pressure_gamma_bits
                     .store(1.35f32.to_bits(), Ordering::Release);
+            }
+            CMD_ZOOM_AUTO => {
+                st.zoom_mode.store(ZOOM_MODE_AUTO, Ordering::Release);
+            }
+            CMD_ZOOM_ALT => {
+                st.zoom_mode.store(ZOOM_MODE_ALT, Ordering::Release);
+            }
+            CMD_ZOOM_CTRL => {
+                st.zoom_mode.store(ZOOM_MODE_CTRL, Ordering::Release);
             }
             CMD_OPEN_IPAD_QR => {
                 let url = format!("http://127.0.0.1:{DEFAULT_WEB_PORT}/connect");
@@ -507,6 +545,7 @@ fn main() {
     let target_fps = Arc::new(AtomicU32::new(120));
     let bitrate_bps = Arc::new(AtomicU32::new(40_000_000));
     let pressure_gamma_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+    let zoom_mode = Arc::new(AtomicU8::new(ZOOM_MODE_AUTO));
     let client_connected = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
     let force_adb = Arc::new(AtomicBool::new(true));
@@ -520,6 +559,7 @@ fn main() {
         target_fps: Arc::clone(&target_fps),
         bitrate_bps: Arc::clone(&bitrate_bps),
         pressure_gamma_bits: Arc::clone(&pressure_gamma_bits),
+        zoom_mode: Arc::clone(&zoom_mode),
         client_connected: Arc::clone(&client_connected),
         running: Arc::clone(&running),
         force_adb: Arc::clone(&force_adb),
@@ -569,6 +609,7 @@ fn main() {
         monitors,
         active_monitor,
         pressure_gamma_bits,
+        zoom_mode,
         client_connected,
         dry_run: false,
         verbose: false,
